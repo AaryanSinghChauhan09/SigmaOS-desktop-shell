@@ -1,0 +1,10 @@
+[package]
+name = "SigmaOS-desktop-shell"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "SigmaOS desktop-shell component - desktop"
+
+[lib]
+name = "desktop_shell"
+path = "src/lib.rs"
