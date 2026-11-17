@@ -3,7 +3,7 @@ name = "SigmaOS-desktop-shell"
 tier = 2
 stability = "scaffold"
 language = "rust"
-description = "desktop-shell component"
+description = "desktop shell"
 upstream = []
 
 [contract]
