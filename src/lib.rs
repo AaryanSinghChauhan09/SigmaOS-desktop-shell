@@ -1,240 +1,255 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-desktop-shell: desktop shell component model.
+//! SigmaOS-desktop-shell — desktop shell inventory & validation.
 //!
-//! Real implementation: shells, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Parses .desktop files (shell panels, autostart), detects the
+//! active shell/compositor from env + running processes, and
+//! validates shell component wiring (waybar/hyprland/niri configs).
 
 use std::collections::BTreeMap;
-use std::fmt;
+use std::path::Path;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Shell {
+#[derive(Debug, Clone)]
+pub struct DesktopEntry {
     pub id: String,
     pub name: String,
-    pub kind: String,
-    pub detail: String,
+    pub exec: String,
+    pub try_exec: Option<String>,
+    pub categories: Vec<String>,
+    pub only_show_in: Vec<String>,
+    pub not_show_in: Vec<String>,
+    pub autostart: bool,
+    pub hidden: bool,
+    pub path: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
+/// Parse a .desktop file (INI with [Desktop Entry]).
+pub fn parse_desktop(text: &str, path: &str) -> Option<DesktopEntry> {
+    let mut in_entry = false;
+    let mut fields: BTreeMap<String, String> = BTreeMap::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+            continue;
+        }
+        if !in_entry {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            fields.insert(k.trim().to_string(), v.trim().to_string());
+        }
+    }
+    if fields.is_empty() {
+        return None;
+    }
+    let id = Path::new(path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string());
+    Some(DesktopEntry {
+        id,
+        name: fields.get("Name").cloned().unwrap_or_default(),
+        exec: fields.get("Exec").cloned().unwrap_or_default(),
+        try_exec: fields.get("TryExec").cloned(),
+        categories: fields
+            .get("Categories")
+            .map(|c| {
+                c.split(';')
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        only_show_in: fields
+            .get("OnlyShowIn")
+            .map(|c| {
+                c.split(';')
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        not_show_in: fields
+            .get("NotShowIn")
+            .map(|c| {
+                c.split(';')
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        autostart: path.contains("autostart"),
+        hidden: fields.get("Hidden").map(|v| v == "true").unwrap_or(false),
+        path: path.to_string(),
+    })
 }
 
-#[derive(Debug)]
-pub enum DesktopShellError {
-    EmptyShellName,
-    DuplicateShell(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
-}
-
-impl fmt::Display for DesktopShellError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyShellName => write!(f, "shell name must not be empty"),
-            Self::DuplicateShell(id) => write!(f, "duplicate shell {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
-        }
-    }
-}
-
-impl std::error::Error for DesktopShellError {}
-
-pub struct DesktopShell {
-    pub name: String,
-    shells: BTreeMap<String, Shell>,
-    events: BTreeMap<String, Event>,
-}
-
-impl DesktopShell {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            shells: BTreeMap::new(),
-            events: BTreeMap::new(),
-        }
-    }
-
-    pub fn add_shell(&mut self, item: Shell) -> Result<(), DesktopShellError> {
-        if item.name.trim().is_empty() {
-            return Err(DesktopShellError::EmptyShellName);
-        }
-        let id = item.id.clone();
-        if self.shells.contains_key(&id) {
-            return Err(DesktopShellError::DuplicateShell(id.clone()));
-        }
-        self.shells.insert(id, item);
-        Ok(())
-    }
-
-    pub fn shell_count(&self) -> usize {
-        self.shells.len()
-    }
-
-    pub fn get_shell(&self, id: &str) -> Option<&Shell> {
-        self.shells.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), DesktopShellError> {
-        if event.subject.trim().is_empty() {
-            return Err(DesktopShellError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn shells(&self) -> impl Iterator<Item = &Shell> {
-        self.shells.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.shells.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, DesktopShellError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(DesktopShellError::Io(e)),
-        };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || DesktopShellError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_shell(Shell {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
+/// Scan a .desktop dir → entries.
+pub fn scan_desktop_dir(dir: &Path) -> Vec<DesktopEntry> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.extension().map(|x| x == "desktop").unwrap_or(false) {
+            if let Ok(t) = std::fs::read_to_string(&p) {
+                if let Some(d) = parse_desktop(&t, &p.to_string_lossy()) {
+                    out.push(d);
                 }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
             }
         }
-        Ok(store)
     }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out
+}
+
+/// Shell component kinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellKind {
+    Compositor,   // hyprland, niri, sway, labwc
+    Panel,        // waybar, polybar
+    Launcher,     // rofi, walker, fuzzel, bemenu
+    Notification, // dunst, mako, swaync
+    Wallpaper,    // swww, hyprpaper, swaybg
+    Idle,         // hypridle, swayidle
+    Other,
+}
+
+/// Known shell components and the binary that provides them.
+pub const COMPONENTS: &[(&str, ShellKind, &str)] = &[
+    ("hyprland", ShellKind::Compositor, "Hyprland"),
+    ("niri", ShellKind::Compositor, "niri"),
+    ("sway", ShellKind::Compositor, "Sway"),
+    ("labwc", ShellKind::Compositor, "labwc"),
+    ("waybar", ShellKind::Panel, "waybar"),
+    ("polybar", ShellKind::Panel, "polybar"),
+    ("rofi", ShellKind::Launcher, "rofi"),
+    ("walker", ShellKind::Launcher, "walker"),
+    ("fuzzel", ShellKind::Launcher, "fuzzel"),
+    ("bemenu", ShellKind::Launcher, "bemenu"),
+    ("dunst", ShellKind::Notification, "dunst"),
+    ("mako", ShellKind::Notification, "mako"),
+    ("swaync", ShellKind::Notification, "swaync"),
+    ("swww", ShellKind::Wallpaper, "swww"),
+    ("hyprpaper", ShellKind::Wallpaper, "hyprpaper"),
+    ("swaybg", ShellKind::Wallpaper, "swaybg"),
+    ("hypridle", ShellKind::Idle, "hypridle"),
+    ("swayidle", ShellKind::Idle, "swayidle"),
+];
+
+/// Detect which components are running (via pgrep).
+pub fn running_components() -> Vec<(&'static str, ShellKind, &'static str)> {
+    COMPONENTS
+        .iter()
+        .filter(|(_, _, bin)| {
+            std::process::Command::new("pgrep")
+                .args(["-x", bin])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        })
+        .map(|(name, kind, bin)| (*name, *kind, *bin))
+        .collect()
+}
+
+/// Detect the active compositor from env vars.
+pub fn active_compositor() -> Option<(&'static str, ShellKind)> {
+    let env = |k: &str| std::env::var(k).ok();
+    if env("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
+        return Some(("hyprland", ShellKind::Compositor));
+    }
+    if env("SWAYSOCK").is_some() {
+        return Some(("sway", ShellKind::Compositor));
+    }
+    if env("NIRI_SOCKET").is_some() || env("NIRI_CONFIG").is_some() {
+        return Some(("niri", ShellKind::Compositor));
+    }
+    if env("WAYLAND_DISPLAY").is_some() && env("XDG_CURRENT_DESKTOP").as_deref() == Some("niri") {
+        return Some(("niri", ShellKind::Compositor));
+    }
+    None
+}
+
+/// Validate shell wiring: compositor running? panel? launcher?
+pub fn audit() -> Vec<String> {
+    let mut out = Vec::new();
+    let running = running_components();
+    let names: std::collections::BTreeSet<&str> = running.iter().map(|(n, _, _)| *n).collect();
+    if let Some((comp, _)) = active_compositor() {
+        if !names.contains(comp) {
+            out.push(format!("compositor env says {comp} but process not found"));
+        }
+    } else if std::env::var("WAYLAND_DISPLAY").is_ok()
+        || std::env::var("XDG_SESSION_TYPE").ok().as_deref() == Some("wayland")
+    {
+        out.push("Wayland session but no known compositor detected".into());
+    }
+    if names.is_empty() {
+        out.push("no shell components running".into());
+    }
+    out
+}
+
+/// Desktop entries visible in current desktop session.
+pub fn visible_in<'a>(entries: &'a [DesktopEntry], desktop: &str) -> Vec<&'a DesktopEntry> {
+    entries
+        .iter()
+        .filter(|e| {
+            !e.hidden
+                && (e.only_show_in.is_empty() || e.only_show_in.iter().any(|d| d == desktop))
+                && !e.not_show_in.iter().any(|d| d == desktop)
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn parse_desktop_entry() {
+        let t = "[Desktop Entry]\nType=Application\nName=Foo Bar\nExec=foo --bar\nCategories=Utility;Editor;\nOnlyShowIn=GNOME;KDE;\n";
+        let d = parse_desktop(t, "/usr/share/applications/foo.desktop").unwrap();
+        assert_eq!(d.name, "Foo Bar");
+        assert_eq!(d.exec, "foo --bar");
+        assert_eq!(d.categories, vec!["Utility", "Editor"]);
+        assert_eq!(d.only_show_in, vec!["GNOME", "KDE"]);
+    }
 
-    fn sample_shell(id: &str, name: &str) -> Shell {
-        Shell {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
+    #[test]
+    fn autostart_detection() {
+        let t = "[Desktop Entry]\nType=Application\nName=X\nExec=x\n";
+        let d = parse_desktop(t, "/etc/xdg/autostart/x.desktop").unwrap();
+        assert!(d.autostart);
+    }
+
+    #[test]
+    fn hidden_excluded() {
+        let t = "[Desktop Entry]\nType=Application\nName=X\nExec=x\nHidden=true\n";
+        let d = parse_desktop(t, "/x.desktop").unwrap();
+        assert!(d.hidden);
+    }
+
+    #[test]
+    fn visible_filter() {
+        let t1 = "[Desktop Entry]\nType=Application\nName=A\nExec=a\nOnlyShowIn=GNOME;\n";
+        let t2 = "[Desktop Entry]\nType=Application\nName=B\nExec=b\nNotShowIn=GNOME;\n";
+        let mut es = vec![
+            parse_desktop(t1, "/a.desktop").unwrap(),
+            parse_desktop(t2, "/b.desktop").unwrap(),
+        ];
+        es.push(parse_desktop("[Desktop Entry]\nName=C\nExec=c\n", "/c.desktop").unwrap());
+        let vis = visible_in(&es, "GNOME");
+        assert_eq!(vis.len(), 2); // A (only-show GNOME) + C (no restriction); B excluded
+        assert!(vis.iter().any(|e| e.name == "A"));
+        assert!(vis.iter().any(|e| e.name == "C"));
+    }
+
+    #[test]
+    fn scan_real_dir() {
+        let d = std::path::Path::new("/usr/share/applications");
+        if d.exists() {
+            let es = scan_desktop_dir(d);
+            assert!(!es.is_empty());
         }
-    }
-
-    #[test]
-    fn test_create() {
-        let m = DesktopShell::new("DesktopShell");
-        assert_eq!(m.name, "DesktopShell");
-        assert_eq!(m.shell_count(), 0);
-        assert_eq!(m.event_count(), 0);
-    }
-
-    #[test]
-    fn test_add_shell() {
-        let mut m = DesktopShell::new("DesktopShell");
-        m.add_shell(sample_shell("a1", "Alpha")).unwrap();
-        assert_eq!(m.shell_count(), 1);
-        assert!(m.get_shell("a1").is_some());
-    }
-
-    #[test]
-    fn test_empty_name_rejected() {
-        let mut m = DesktopShell::new("DesktopShell");
-        assert!(m.add_shell(sample_shell("x", "   ")).is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = DesktopShell::new("DesktopShell");
-        m.add_shell(sample_shell("x", "One")).unwrap();
-        assert!(m.add_shell(sample_shell("x", "Two")).is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = DesktopShell::new("DesktopShell");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
     }
 }
