@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-desktop-shell — desktop shell inventory & validation.
 //!
 //! Parses .desktop files (shell panels, autostart), detects the
