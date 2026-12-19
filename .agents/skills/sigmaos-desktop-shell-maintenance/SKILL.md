@@ -1,6 +1,6 @@
 ---
 name: sigmaos-desktop-shell-maintenance
-description: Maintain SigmaOS-desktop-shell (system): desktop shell
+description: "Maintain SigmaOS-desktop-shell (system): desktop shell"
 ---
 
 # SigmaOS-desktop-shell Maintenance & Parity Skill
