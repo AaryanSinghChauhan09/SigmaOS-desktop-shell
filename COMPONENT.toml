@@ -3,7 +3,7 @@ name = "SigmaOS-desktop-shell"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "SigmaOS-desktop-shell — Desktop component for SigmaOS."
+description = "desktop shell inventory & validation"
 upstream = []
 
 [contract]
