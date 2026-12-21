@@ -7,7 +7,7 @@ description = "desktop shell inventory & validation"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-desktop-shell"]
 depends_on = []
 
 [maturity]
