@@ -1,6 +1,6 @@
 # SigmaOS-desktop-shell
 
-- **Description:** SigmaOS-desktop-shell — Desktop component for SigmaOS.
+- **Description:** desktop shell inventory & validation
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~358 non-empty LOC
 - **Tests:** `tests/` present

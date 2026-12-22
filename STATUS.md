@@ -4,7 +4,7 @@
 
 ## 1. Current Working Status
 
-- **Description:** desktop shell
+- **Description:** desktop shell inventory & validation
 - **Working State:** **Implemented & Tested**
 - **Component Metadata:** Name `SigmaOS-desktop-shell` · Version `0.1.0` · Kind `desktop` · Category `Desktop`
 - **Declared Maturity:** `Implemented` | **Active Registry (`COMPONENTS-ACTIVE.toml`):** No
