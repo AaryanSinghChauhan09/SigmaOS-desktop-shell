@@ -4,7 +4,7 @@ desktop shell
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-desktop-shell`
 - **Maturity:** Implemented
 - **Language:** rust
 
